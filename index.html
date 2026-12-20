@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<!--
+  DAYDREAM LOG: a private, offline-first diary for maladaptive daydreaming episodes.
+
+  WHAT IT DOES
+  - Saves entries (date, time, duration, intensity, description) in THIS browser only (localStorage).
+    Name and email are NOT saved in the log. They are typed in only when you export, to keep personal data minimal.
+  - Works with no internet after the first visit (service worker in sw.js), on any network.
+  - Date and time fill in automatically with the current moment; you can edit them or press "Use current time".
+  - Exports the whole log as CSV (opens in Excel and Google Sheets) or Excel (.xls).
+  - Sharing happens only at the clinic: the clinician runs server.js, you join their Wi-Fi, open their address and
+    choose your exported file. server.js accepts private-network addresses only. Nothing goes to the cloud.
+
+  ACCESSIBILITY
+  - Real labels, skip link, keyboard-only use, visible focus, 44px targets, live status messages for screen readers.
+  - "Spoken help" uses the browser text-to-speech voice to read what each control does when it gets focus,
+    and to announce results (saved, exported, shared). Every button also carries an aria-label.
+  - High contrast: white on black (or black on white if your device is set to light mode). Reduced motion respected.
+
+  HOW TO RUN: host this folder (see the reply) or just double-click this file. Logging and export work either way.
+-->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daydream Log</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<style>
+:root{--bg:#000;--fg:#fff;--ac:#ffe600}
+@media (prefers-color-scheme:light){:root{--bg:#fff;--fg:#000;--ac:#0000b8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.6 Georgia,"Times New Roman",serif}
+main{max-width:740px;margin:0 auto;padding:1.5rem}
+h1{font-size:2rem;line-height:1.2;margin:.5rem 0}
+h2{font-size:1.3rem;margin:2rem 0 .5rem}
+label{display:block;font-weight:700;margin-top:1rem}
+input,textarea,button{font:inherit;color:var(--fg);background:var(--bg);border:2px solid var(--fg);border-radius:0;padding:.6rem;min-height:44px;width:100%}
+textarea{min-height:7rem}
+.row{display:flex;gap:1rem;flex-wrap:wrap}.row>div{flex:1 1 150px}
+button{width:auto;cursor:pointer;font-weight:700;margin:.75rem .75rem 0 0}
+button.primary{background:var(--ac);color:var(--bg);border-color:var(--ac)}
+:focus-visible{outline:4px solid var(--ac);outline-offset:3px}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:1rem;top:1rem;background:var(--ac);color:var(--bg);padding:.5rem;z-index:9}
+.check{display:flex;gap:.6rem;align-items:center;font-weight:400}
+.check input{width:28px;height:28px;min-height:0}
+#status{border-left:6px solid var(--ac);padding:.4rem .8rem;margin-top:1rem;min-height:2.6rem}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;margin-top:.5rem;font-size:.95rem}
+th,td{border:1px solid var(--fg);padding:.4rem;text-align:left;vertical-align:top}
+details{margin-top:2rem;border-top:2px solid var(--fg);padding-top:.5rem}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#form">Skip to the log form</a>
+<main>
+  <h1>Daydream Log</h1>
+  <p>Record each episode while it is fresh. Works with no internet. Entries stay on this device. Your name and email are only asked for when you export.</p>
+
+  <label class="check"><input type="checkbox" id="spoken" data-help="Spoken help. When on, each control is read aloud as you move to it."> Spoken help (reads controls and results aloud)</label>
+
+  <form id="form" aria-label="New daydream entry">
+    <div class="row">
+      <div><label for="date">Date</label><input id="date" type="date" required data-help="Date of the episode. Filled with today, you can change it."></div>
+      <div><label for="time">Time</label><input id="time" type="time" required data-help="Time the episode started. Filled with now, you can change it."></div>
+    </div>
+    <button type="button" id="now" aria-label="Set date and time to the current moment" data-help="Use current time. Resets date and time to now.">Use current time</button>
+
+    <div class="row">
+      <div><label for="dur">Duration (minutes)</label><input id="dur" type="number" min="0" max="1440" inputmode="numeric" data-help="How many minutes the episode lasted."></div>
+      <div><label for="int">Intensity (1 to 10)</label><input id="int" type="number" min="1" max="10" inputmode="numeric" data-help="How intense it felt, from 1 to 10."></div>
+    </div>
+    <label for="desc">What happened</label>
+    <textarea id="desc" data-help="Describe the daydream, what triggered it, and how you felt."></textarea>
+
+    <button class="primary" type="submit" data-help="Save entry.">Save entry</button>
+  </form>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <h2>Your entries (<span id="count">0</span>)</h2>
+  <div class="scroll"><table>
+    <caption class="sr" style="position:absolute;left:-999px">Saved daydream entries</caption>
+    <thead><tr><th scope="col">Date</th><th scope="col">Time</th><th scope="col">Min</th><th scope="col">Int.</th><th scope="col">Description</th><th scope="col">Remove</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+
+  <h2>Export for your clinician</h2>
+  <p>Your name and email are added to the exported file only. They are not saved in the log.</p>
+  <label for="name">Full name</label>
+  <input id="name" autocomplete="name" data-help="Full name, added to the exported file only.">
+  <label for="email">Email</label>
+  <input id="email" type="email" autocomplete="email" data-help="Email address, added to the exported file only.">
+  <button id="csv" class="primary" aria-label="Download log as CSV file" data-help="Download CSV. Opens in Excel and Google Sheets.">Download CSV</button>
+  <button id="xls" aria-label="Download log as Excel file" data-help="Download Excel file.">Download Excel</button>
+  <p>At the clinic: join their Wi-Fi, open the address they give you, and choose the downloaded file there. It goes only to their computer on that network.</p>
+
+  <details>
+    <summary>About this app</summary>
+    <p>Entries are stored only in this browser on this device and are never sent anywhere automatically. Clearing browser data deletes them, so export regularly. Sharing is a manual step at the clinic, on their local network.</p>
+  </details>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'daydream-log-v1';
+let logs = JSON.parse(localStorage.getItem(KEY) || '[]');
+
+/* Speech and status: the text always appears in the live region; spoken only if the toggle is on. */
+function speak(t){ if ($('spoken').checked && 'speechSynthesis' in window){ speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(t)); } }
+function say(t){ $('status').textContent = t; speak(t); }
+$('spoken').checked = localStorage.getItem('spoken') === '1';
+$('spoken').addEventListener('change', e => { localStorage.setItem('spoken', e.target.checked ? '1' : '0'); speak(e.target.checked ? 'Spoken help on.' : ''); });
+document.addEventListener('focusin', e => { const h = e.target.dataset && e.target.dataset.help; if (h && e.target.id !== 'spoken') speak(h); });
+
+/* Date and time default to the current moment. */
+function now(){
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  $('date').value = `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+  $('time').value = `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+$('now').onclick = () => { now(); say('Date and time set to now.'); };
+
+/* Render the table with textContent so typed text can never run as HTML. */
+function render(){
+  $('count').textContent = logs.length;
+  const body = $('rows'); body.textContent = '';
+  logs.forEach((l, i) => {
+    const tr = body.insertRow();
+    [l.date, l.time, l.dur, l.int, l.desc].forEach(v => tr.insertCell().textContent = v || '');
+    const b = document.createElement('button');
+    b.textContent = 'Remove'; b.style.margin = 0;
+    b.setAttribute('aria-label', `Remove entry from ${l.date} at ${l.time}`);
+    b.onclick = () => { logs.splice(i, 1); save(); say('Entry removed.'); };
+    tr.insertCell().appendChild(b);
+  });
+}
+const save = () => { localStorage.setItem(KEY, JSON.stringify(logs)); render(); };
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  logs.push({ date:$('date').value, time:$('time').value, dur:$('dur').value, int:$('int').value, desc:$('desc').value.trim() });
+  save();
+  ['dur','int','desc'].forEach(id => $(id).value = '');
+  now(); $('desc').focus();
+  say('Entry saved. You now have ' + logs.length + (logs.length === 1 ? ' entry.' : ' entries.'));
+});
+
+/* Export */
+const cols = ['Full name','Email','Date','Time','Duration (min)','Intensity (1-10)','Description'];
+const rows = () => logs.map(l => [$('name').value.trim(), $('email').value.trim(), l.date, l.time, l.dur, l.int, l.desc]);
+function csv(){
+  const q = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+  return '\ufeff' + [cols, ...rows()].map(r => r.map(q).join(',')).join('\r\n');
+}
+function xls(){
+  const e = v => String(v ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  const tr = (r, t) => '<tr>' + r.map(v => `<${t}>${e(v)}</${t}>`).join('') + '</tr>';
+  return '<html><head><meta charset="utf-8"></head><body><table>' + tr(cols, 'th') + rows().map(r => tr(r, 'td')).join('') + '</table></body></html>';
+}
+function download(name, text, type){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+const stamp = () => new Date().toISOString().slice(0, 10);
+const ready = () => { if ($('name').value.trim() && $('email').checkValidity() && $('email').value) return true; say('Enter your full name and a valid email before exporting.'); $('name').focus(); return false; };
+$('csv').onclick = () => { if (!ready()) return; download(`daydream-log-${stamp()}.csv`, csv(), 'text/csv;charset=utf-8'); say('CSV downloaded.'); };
+$('xls').onclick = () => { if (!ready()) return; download(`daydream-log-${stamp()}.xls`, xls(), 'application/vnd.ms-excel'); say('Excel file downloaded. If Excel warns about the format, choose Yes.'); };
+
+now(); render();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
